@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>固定扣款管理（獨立介面）</title>
 <style>
-:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30;--ok:#34c759;--warn:#ff9500}
-@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e}}
+:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30;--ok:#34c759;--warn:#ff9500;--done-bg:#e9e9ee}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e;--done-bg:#2a2a2e}}
 body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text)}
 h1{text-align:center;margin-bottom:6px}
 .sub{text-align:center;font-size:13px;opacity:.75;margin-bottom:14px}
@@ -21,8 +21,9 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 .delete{background:var(--danger);color:#fff}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
 .row button,.row>div{flex:1;min-width:120px}
-.item{border-top:1px solid #ddd;padding:12px 0}
+.item{border-top:1px solid #ddd;padding:12px;border-radius:10px;margin-top:8px;background:transparent}
 @media (prefers-color-scheme:dark){.item{border-top:1px solid #333}}
+.item.done-month{background:var(--done-bg);opacity:.85}
 .money{font-size:19px;font-weight:bold}
 .small{font-size:12px;opacity:.75}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--secondary);margin-left:6px}
@@ -53,6 +54,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   let templates = [];
   let confirmQueue = [];
   let currentModalTpl = null;
+  let actionTargetTpl = null;
   let snoozedIds = new Set();
   let isProcessingAuto = false;
 
@@ -182,19 +184,46 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     }
   };
 
-  window.toggleActive = async function(id, nextState) {
+  // 合併後的 停用/刪除 警示窗
+  window.openActionModal = function(id) {
+    const tpl = templates.find(t => t.id === id);
+    if (!tpl) return;
+    actionTargetTpl = tpl;
+    const isActive = tpl.isActive !== false;
+    document.getElementById("actionTitle").innerText = `請選擇對「${tpl.itemName}」的操作`;
+    document.getElementById("actionDesc").innerText = isActive
+      ? "停用後不會再自動提醒或入帳；刪除則會永久移除此固定項目。"
+      : "此項目目前為停用狀態，可選擇重新啟用或永久刪除。";
+    const toggleBtn = document.getElementById("actionToggleBtn");
+    toggleBtn.innerText = isActive ? "停用" : "重新啟用";
+    toggleBtn.className = isActive ? "warn-btn" : "ok-btn";
+    document.getElementById("actionModal").classList.add("show");
+  };
+
+  window.closeActionModal = function() {
+    document.getElementById("actionModal").classList.remove("show");
+    actionTargetTpl = null;
+  };
+
+  window.confirmToggleFromModal = async function() {
+    if (!actionTargetTpl) return;
+    const nextState = actionTargetTpl.isActive === false;
     try {
-      await updateDoc(doc(db, "recurring_templates", String(id)), { isActive: nextState });
+      await updateDoc(doc(db, "recurring_templates", String(actionTargetTpl.id)), { isActive: nextState });
+      appendLog(`${nextState ? "已重新啟用" : "已停用"}固定項目：${actionTargetTpl.itemName}`);
+      closeActionModal();
     } catch (e) {
       alert("更新狀態失敗：" + e.message);
     }
   };
 
-  window.deleteTemplate = async function(id) {
-    if (!confirm("確定刪除此固定扣款項目？")) return;
+  window.confirmDeleteFromModal = async function() {
+    if (!actionTargetTpl) return;
+    const target = actionTargetTpl;
     try {
-      await deleteDoc(doc(db, "recurring_templates", String(id)));
-      appendLog(`已刪除項目 ID: ${id}`);
+      await deleteDoc(doc(db, "recurring_templates", String(target.id)));
+      appendLog(`已刪除固定項目：${target.itemName}`);
+      closeActionModal();
     } catch (e) {
       alert("刪除失敗：" + e.message);
     }
@@ -356,13 +385,13 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     el.innerHTML = templates.map(t => {
       const isAuto = t.mode === "auto";
       const dueThisMonth = isDueInMonth(t, now.month);
-      const done = t.lastProcessedMonth === now.yearMonth;
+      const done = dueThisMonth && t.lastProcessedMonth === now.yearMonth;
       const cycleText = CYCLE_LABELS[t.cycle || "monthly"];
       const startText = (t.cycle === "quarterly" || t.cycle === "semiannual" || t.cycle === "annual")
         ? `（起算 ${t.startMonth || 1} 月）` : "";
       const statusText = !dueThisMonth ? "非本月繳交" : (done ? "本月已處理" : "本月待處理");
 
-      return `<div class="item">
+      return `<div class="item ${done ? "done-month" : ""}">
         <div>
           <strong>${escapeHtml(t.itemName)}</strong>
           <span class="badge ${isAuto ? "auto" : "confirm"}">${isAuto ? "自動入帳" : "需確認警示"}</span>
@@ -374,8 +403,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
         <div class="small">繳納方式：${escapeHtml(t.paymentMethod)}｜分類：${escapeHtml(t.category)}${t.note ? `｜備註：${escapeHtml(t.note)}` : ""}</div>
         <div class="row">
           <button class="ok-btn" onclick="manualConfirmNow(${t.id})">手動確認入帳</button>
-          <button class="secondary-btn" onclick="toggleActive(${t.id}, ${t.isActive === false})">${t.isActive === false ? "啟用" : "停用"}</button>
-          <button class="delete" onclick="deleteTemplate(${t.id})">刪除</button>
+          <button class="secondary-btn" onclick="openActionModal(${t.id})">停用 / 刪除</button>
         </div>
       </div>`;
     }).join("");
@@ -466,6 +494,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   <div id="runLog" class="log-box small">尚無執行紀錄。</div>
 </div>
 
+<!-- 固定扣款確認警示彈窗 -->
 <div id="confirmModal" class="modal-backdrop">
   <div class="modal">
     <h3 style="margin-top:0">🔔 固定扣款確認警示</h3>
@@ -484,6 +513,19 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       <button class="ok-btn" onclick="submitConfirm()">確認並寫入記帳本</button>
       <button class="secondary-btn" onclick="snoozeModal()">稍後提醒</button>
       <button class="delete" onclick="skipMonthModal()">本月略過</button>
+    </div>
+  </div>
+</div>
+
+<!-- 停用 / 刪除 確認警示窗 -->
+<div id="actionModal" class="modal-backdrop">
+  <div class="modal">
+    <h3 id="actionTitle" style="margin-top:0">操作確認</h3>
+    <p id="actionDesc" class="small" style="font-size:14px;opacity:.85"></p>
+    <div class="row" style="margin-top:14px">
+      <button id="actionToggleBtn" class="warn-btn" onclick="confirmToggleFromModal()">停用</button>
+      <button class="delete" onclick="confirmDeleteFromModal()">刪除</button>
+      <button class="secondary-btn" onclick="closeActionModal()">取消</button>
     </div>
   </div>
 </div>
