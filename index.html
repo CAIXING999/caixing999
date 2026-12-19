@@ -3,34 +3,41 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>多人共用記帳本</title>
+<title>多人共用記帳本（含固定收支確認）</title>
 <style>
-:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30}
+:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30;--warn:#ff9500;--ok:#34c759}
 @media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e}}
 body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text)}
 h1{text-align:center}
 .card{background:var(--card);padding:15px;border-radius:12px;margin-bottom:15px}
-input,select{width:100%;padding:12px;margin:8px 0;border-radius:8px;border:1px solid #ccc;box-sizing:border-box;background:var(--card);color:var(--text)}
+input,select,textarea{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #ccc;box-sizing:border-box;background:var(--card);color:var(--text);font-family:inherit}
+label{font-size:13px;opacity:.8;display:block;margin-top:6px}
 button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px}
 .primary{background:var(--primary);color:#fff;width:100%}
+.secondary-btn{background:var(--secondary);color:var(--text)}
 .load-more{background:var(--secondary);color:var(--text);width:100%;margin-top:12px;font-weight:bold}
-.edit{background:#ff9500;color:#fff}
+.edit{background:var(--warn);color:#fff}
 .delete{background:var(--danger);color:#fff}
+.ok-btn{background:var(--ok);color:#fff}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
-.row button{flex:1}
-.record{border-top:1px solid #ddd;padding:10px 0}
-@media (prefers-color-scheme:dark){.record{border-top:1px solid #333}}
+.row button,.row>div{flex:1;min-width:120px}
+.record,.tpl-item{border-top:1px solid #ddd;padding:10px 0}
+@media (prefers-color-scheme:dark){.record,.tpl-item{border-top:1px solid #333}}
 .money{font-size:20px;font-weight:bold}
 .stat{margin:6px 0}
-.small{font-size:12px;opacity:.7}
+.small{font-size:12px;opacity:.75}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--secondary);margin-left:6px}
 .sync-status{text-align:center;font-size:13px;color:#007aff;margin-bottom:10px}
+.pending-banner{background:#fff3cd;color:#664d03;border:1px solid #ffecb5;padding:12px;border-radius:10px;margin-bottom:12px;display:none}
+@media (prefers-color-scheme:dark){.pending-banner{background:#332701;color:#ffda6a;border-color:#664d03}}
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:999}
+.modal-backdrop.show{display:flex}
+.modal{background:var(--card);color:var(--text);width:100%;max-width:460px;border-radius:16px;padding:18px;box-shadow:0 12px 32px rgba(0,0,0,.3);max-height:90vh;overflow:auto}
 </style>
-<!-- 引入 Firebase SDK (v10 模組化版本) -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-  import { getFirestore, collection, setDoc, doc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+  import { getFirestore, collection, setDoc, doc, deleteDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
-  // 使用你剛剛提供的專案設定
   const firebaseConfig = {
     apiKey: "AIzaSyBKzdhel0LCAXv9qoGOdVMQ_K_KhBRpdzk",
     authDomain: "personal-account-124.firebaseapp.com",
@@ -44,17 +51,48 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
 
-  let editId = null, data = [], displayLimit = 20, searchTimer = null;
+  let editId = null, data = [], recurringTemplates = [], displayLimit = 20, searchTimer = null;
+  let pendingQueue = [], currentModalTpl = null, snoozedIds = new Set();
   const PAGE_SIZE = 20;
-  const getYearMonth = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
-  const currentMonthStr = getYearMonth(new Date());
 
-  // 即時監聽遠端資料庫變更（達到即時共同編輯效果）
+  function getTaipeiNow() {
+    const now = new Date();
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Taipei",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hour12: false
+      }).formatToParts(now).map(p => [p.type, p.value])
+    );
+    const year = parseInt(parts.year, 10);
+    const month = parseInt(parts.month, 10);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    return {
+      yearMonth: `${parts.year}-${parts.month}`,
+      dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+      day: parseInt(parts.day, 10),
+      timeStr: `${parts.hour}:${parts.minute}`,
+      daysInMonth
+    };
+  }
+
+  const getYearMonth = d => {
+    const dt = new Date(d);
+    if (isNaN(dt)) return getTaipeiNow().yearMonth;
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Taipei", year: "numeric", month: "2-digit"
+      }).formatToParts(dt).map(p => [p.type, p.value])
+    );
+    return `${parts.year}-${parts.month}`;
+  };
+
+  const currentMonthStr = () => getTaipeiNow().yearMonth;
+
+  // 1. 監聽 expenses
   onSnapshot(collection(db, "expenses"), (snapshot) => {
     data = [];
-    snapshot.forEach((doc) => {
-      data.push(doc.data());
-    });
+    snapshot.forEach((d) => data.push(d.data()));
     data.sort((a, b) => a.id - b.id);
     updateMonthOptions();
     render();
@@ -64,28 +102,250 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     document.getElementById("syncStatus").innerText = "🔴 雲端連線失敗，請檢查設定";
   });
 
-  window.updateMonthOptions = function() {
-    const sel = document.getElementById("monthFilter"), prev = sel.value || currentMonthStr, set = new Set([currentMonthStr]);
-    data.forEach(i => { if (i.date) set.add(getYearMonth(new Date(i.date))); });
-    let h = `<option value="ALL">📅 全部月份</option>`;
-    Array.from(set).sort().reverse().forEach(ym => { h += `<option value="${ym}">${ym === currentMonthStr ? ym + "（本月）" : ym}</option>`; });
-    sel.innerHTML = h; sel.value = (prev === "ALL" || set.has(prev)) ? prev : currentMonthStr;
+  // 2. 監聽 recurring_templates
+  onSnapshot(collection(db, "recurring_templates"), (snapshot) => {
+    recurringTemplates = [];
+    snapshot.forEach((d) => recurringTemplates.push(d.data()));
+    recurringTemplates.sort((a, b) => (a.dueDay || 1) - (b.dueDay || 1));
+    renderRecurringTemplates();
+    evaluateRecurringTriggers();
+  }, (error) => {
+    console.error("固定收支同步失敗：", error);
+  });
+
+  function evaluateRecurringTriggers() {
+    const now = getTaipeiNow();
+    const dueList = recurringTemplates.filter(tpl => {
+      if (tpl.isActive === false) return false;
+      if (tpl.lastConfirmedMonth === now.yearMonth) return false;
+      if (snoozedIds.has(String(tpl.id))) return false;
+      const effectiveDay = Math.min(Number(tpl.dueDay || 1), now.daysInMonth);
+      if (now.day > effectiveDay) return true;
+      if (now.day === effectiveDay && now.timeStr >= (tpl.notifyTime || "00:00")) return true;
+      return false;
+    });
+
+    const banner = document.getElementById("pendingBanner");
+    if (dueList.length > 0) {
+      banner.style.display = "block";
+      banner.innerHTML = `⏰ 有 <strong>${dueList.length}</strong> 筆固定收支已到確認時間：<br>
+        ${dueList.map(t => `• ${escapeHtml(t.itemName)}（NT$${t.amount}，每月 ${t.dueDay} 號）`).join("<br>")}
+        <div class="row"><button class="ok-btn" onclick="openNextRecurringModal()">立即打開確認視窗</button></div>`;
+    } else {
+      banner.style.display = "none";
+    }
+
+    pendingQueue = dueList;
+    if (!currentModalTpl && pendingQueue.length > 0) {
+      openNextRecurringModal();
+    }
   }
+
+  window.openNextRecurringModal = function() {
+    if (!pendingQueue.length) return;
+    const tpl = pendingQueue[0];
+    const now = getTaipeiNow();
+    const clampedDay = String(Math.min(Number(tpl.dueDay || 1), now.daysInMonth)).padStart(2, "0");
+
+    currentModalTpl = tpl;
+    document.getElementById("modalQueueInfo").innerText = `待確認項目（剩餘 ${pendingQueue.length} 筆）`;
+    document.getElementById("confirmItemName").value = tpl.itemName || "";
+    document.getElementById("confirmAmount").value = tpl.amount ?? "";
+    document.getElementById("confirmPaymentMethod").value = tpl.paymentMethod || "自動扣繳";
+    document.getElementById("confirmDueDate").value = `${now.yearMonth}-${clampedDay}`;
+    document.getElementById("confirmCategory").value = tpl.category || "居家";
+    document.getElementById("confirmType").value = tpl.type || "expense";
+    document.getElementById("confirmNote").value = tpl.note || "";
+    document.getElementById("confirmModal").classList.add("show");
+  };
+
+  window.submitRecurringConfirm = async function() {
+    if (!currentModalTpl) return;
+    const itemName = document.getElementById("confirmItemName").value.trim();
+    const amount = parseFloat(document.getElementById("confirmAmount").value);
+    const paymentMethod = document.getElementById("confirmPaymentMethod").value;
+    const dueDate = document.getElementById("confirmDueDate").value;
+    const category = document.getElementById("confirmCategory").value;
+    const type = document.getElementById("confirmType").value;
+    const note = document.getElementById("confirmNote").value.trim();
+
+    if (!itemName) return alert("請填寫項目名稱");
+    if (!amount || amount <= 0) return alert("請輸入有效金額");
+    if (!dueDate) return alert("請選擇繳交日期");
+
+    const now = getTaipeiNow();
+    const recordId = Date.now();
+    const isoDate = new Date(`${dueDate}T12:00:00+08:00`).toISOString();
+    const mergedNote = note ? `${itemName}｜${note}` : itemName;
+
+    try {
+      await setDoc(doc(db, "expenses", String(recordId)), {
+        id: recordId,
+        type,
+        amount,
+        category,
+        paymentMethod,
+        note: mergedNote,
+        date: isoDate,
+        isRecurring: true,
+        recurringTemplateId: currentModalTpl.id
+      });
+
+      await updateDoc(doc(db, "recurring_templates", String(currentModalTpl.id)), {
+        lastConfirmedMonth: now.yearMonth
+      });
+
+      closeRecurringModal(false);
+    } catch (e) {
+      alert("確認記帳失敗：" + e.message);
+    }
+  };
+
+  window.snoozeRecurringModal = function() {
+    if (!currentModalTpl) return;
+    snoozedIds.add(String(currentModalTpl.id));
+    closeRecurringModal(false);
+  };
+
+  window.skipRecurringThisMonth = async function() {
+    if (!currentModalTpl) return;
+    if (!confirm(`確定略過本月「${currentModalTpl.itemName}」嗎？`)) return;
+    const now = getTaipeiNow();
+    try {
+      await updateDoc(doc(db, "recurring_templates", String(currentModalTpl.id)), {
+        lastConfirmedMonth: now.yearMonth
+      });
+      closeRecurringModal(false);
+    } catch (e) {
+      alert("略過失敗：" + e.message);
+    }
+  };
+
+  function closeRecurringModal(resetCurrent = true) {
+    document.getElementById("confirmModal").classList.remove("show");
+    if (resetCurrent) snoozedIds.clear();
+    currentModalTpl = null;
+    evaluateRecurringTriggers();
+  }
+
+  window.saveRecurringTemplate = async function() {
+    const itemName = document.getElementById("tplName").value.trim();
+    const amount = parseFloat(document.getElementById("tplAmount").value);
+    const paymentMethod = document.getElementById("tplPaymentMethod").value;
+    const dueDay = parseInt(document.getElementById("tplDueDay").value, 10);
+    const notifyTime = document.getElementById("tplNotifyTime").value || "09:00";
+    const category = document.getElementById("tplCategory").value;
+    const type = document.getElementById("tplType").value;
+    const note = document.getElementById("tplNote").value.trim();
+
+    if (!itemName) return alert("請輸入項目名稱");
+    if (!amount || amount <= 0) return alert("請輸入預設金額");
+    if (!dueDay || dueDay < 1 || dueDay > 31) return alert("繳交日期請輸入 1 到 31");
+
+    const id = Date.now();
+    const tpl = {
+      id,
+      itemName,
+      amount,
+      paymentMethod,
+      dueDay,
+      notifyTime,
+      category,
+      type,
+      note,
+      isActive: true,
+      lastConfirmedMonth: ""
+    };
+
+    try {
+      await setDoc(doc(db, "recurring_templates", String(id)), tpl);
+      document.getElementById("tplName").value = "";
+      document.getElementById("tplAmount").value = "";
+      document.getElementById("tplNote").value = "";
+      alert("已新增固定收支範本");
+    } catch (e) {
+      alert("新增失敗：" + e.message);
+    }
+  };
+
+  window.toggleRecurringActive = async function(id, nextActive) {
+    try {
+      await updateDoc(doc(db, "recurring_templates", String(id)), { isActive: nextActive });
+    } catch (e) {
+      alert("更新狀態失敗：" + e.message);
+    }
+  };
+
+  window.deleteRecurringTemplate = async function(id) {
+    if (!confirm("確定刪除此固定收支範本？")) return;
+    try {
+      await deleteDoc(doc(db, "recurring_templates", String(id)));
+    } catch (e) {
+      alert("刪除失敗：" + e.message);
+    }
+  };
+
+  window.triggerTestModal = function(id) {
+    const tpl = recurringTemplates.find(t => t.id === id);
+    if (!tpl) return;
+    snoozedIds.delete(String(id));
+    pendingQueue = [tpl];
+    openNextRecurringModal();
+  };
+
+  function renderRecurringTemplates() {
+    const el = document.getElementById("tplList");
+    if (!recurringTemplates.length) {
+      el.innerHTML = `<div class="small" style="margin-top:8px">尚未設定固定收支範本。</div>`;
+      return;
+    }
+    const ym = currentMonthStr();
+    el.innerHTML = recurringTemplates.map(t => {
+      const doneThisMonth = t.lastConfirmedMonth === ym;
+      return `<div class="tpl-item">
+        <div><strong>${escapeHtml(t.itemName)}</strong> <span class="badge">${t.isActive !== false ? "啟用中" : "已停用"}</span> <span class="badge">${doneThisMonth ? "本月已確認" : "本月待確認"}</span></div>
+        <div class="money">NT$ ${t.amount} <span class="small">／每月 ${t.dueDay} 號 ${t.notifyTime || "09:00"} 提醒</span></div>
+        <div class="small">繳納方式：${escapeHtml(t.paymentMethod || "未指定")}｜分類：${escapeHtml(t.category || "其他")}${t.note ? `｜備註：${escapeHtml(t.note)}` : ""}</div>
+        <div class="row">
+          <button class="ok-btn" onclick="triggerTestModal(${t.id})">立即確認記帳</button>
+          <button class="secondary-btn" onclick="toggleRecurringActive(${t.id}, ${t.isActive === false})">${t.isActive === false ? "啟用" : "停用"}</button>
+          <button class="delete" onclick="deleteRecurringTemplate(${t.id})">刪除</button>
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  function escapeHtml(str) {
+    return String(str || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  // 原有記帳功能
+  window.updateMonthOptions = function() {
+    const cur = currentMonthStr();
+    const sel = document.getElementById("monthFilter"), prev = sel.value || cur, set = new Set([cur]);
+    data.forEach(i => { if (i.date) set.add(getYearMonth(i.date)); });
+    let h = `<option value="ALL">📅 全部月份</option>`;
+    Array.from(set).sort().reverse().forEach(ym => { h += `<option value="${ym}">${ym === cur ? ym + "（本月）" : ym}</option>`; });
+    sel.innerHTML = h; sel.value = (prev === "ALL" || set.has(prev)) ? prev : cur;
+  };
 
   window.saveRecord = async function() {
     let amount = parseFloat(document.getElementById("amount").value);
     if (!amount) return alert("請輸入金額");
     let originalDate = new Date().toISOString();
-    if (editId) { const ex = data.find(x => x.id === editId); if (ex) originalDate = ex.date; }
-    
+    let existing = null;
+    if (editId) { existing = data.find(x => x.id === editId); if (existing) originalDate = existing.date; }
+
     let id = editId ?? Date.now();
     let item = {
       id,
       type: document.getElementById("type").value,
       amount,
       category: document.getElementById("category").value,
+      paymentMethod: document.getElementById("paymentMethod").value,
       note: document.getElementById("note").value,
-      date: originalDate
+      date: originalDate,
+      isRecurring: existing?.isRecurring || false
     };
 
     try {
@@ -97,15 +357,17 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     } catch (e) {
       alert("儲存失敗：" + e.message);
     }
-  }
+  };
 
   window.editRecord = function(id) {
     let r = data.find(x => x.id === id); if (!r) return;
     editId = id; document.getElementById("formTitle").innerText = "修改紀錄";
     document.getElementById("type").value = r.type; document.getElementById("amount").value = r.amount;
-    document.getElementById("category").value = r.category; document.getElementById("note").value = r.note;
+    document.getElementById("category").value = r.category;
+    document.getElementById("paymentMethod").value = r.paymentMethod || "現金";
+    document.getElementById("note").value = r.note || "";
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
+  };
 
   window.deleteRecord = async function(id) {
     if (!confirm("確定刪除？")) return;
@@ -114,16 +376,17 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     } catch (e) {
       alert("刪除失敗：" + e.message);
     }
-  }
+  };
 
-  window.debouncedRender = function() { clearTimeout(searchTimer); searchTimer = setTimeout(() => { displayLimit = PAGE_SIZE; render(); }, 250); }
-  window.resetLimitAndRender = function() { displayLimit = PAGE_SIZE; render(); }
-  window.loadMore = function() { displayLimit += PAGE_SIZE; render(); }
+  window.debouncedRender = function() { clearTimeout(searchTimer); searchTimer = setTimeout(() => { displayLimit = PAGE_SIZE; render(); }, 250); };
+  window.resetLimitAndRender = function() { displayLimit = PAGE_SIZE; render(); };
+  window.loadMore = function() { displayLimit += PAGE_SIZE; render(); };
 
   window.render = function() {
-    let kw = document.getElementById("search").value.toLowerCase().trim(), sm = document.getElementById("monthFilter").value || currentMonthStr;
+    const cur = currentMonthStr();
+    let kw = document.getElementById("search").value.toLowerCase().trim(), sm = document.getElementById("monthFilter").value || cur;
     let today = 0, week = 0, net = 0, budgetTotal = 0, expenseTotal = 0, catMap = {}, now = new Date();
-    
+
     data.forEach(r => {
       if (r.type === "budget") return;
       let d = new Date(r.date), v = r.type === "expense" ? -r.amount : r.amount;
@@ -131,8 +394,8 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       if ((now - d) / 864e5 < 7) week += v;
     });
 
-    let list = data.filter(r => (sm === "ALL" || getYearMonth(new Date(r.date)) === sm) && (!kw || (r.note && r.note.toLowerCase().includes(kw)) || (r.category && r.category.toLowerCase().includes(kw))));
-    
+    let list = data.filter(r => (sm === "ALL" || getYearMonth(r.date) === sm) && (!kw || (r.note && r.note.toLowerCase().includes(kw)) || (r.category && r.category.toLowerCase().includes(kw)) || (r.paymentMethod && r.paymentMethod.toLowerCase().includes(kw))));
+
     list.forEach(r => {
       if (r.type === "budget") { budgetTotal += r.amount; return; }
       if (r.type === "expense") expenseTotal += r.amount;
@@ -143,27 +406,33 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     let vis = list.slice().reverse().slice(0, displayLimit);
     document.getElementById("records").innerHTML = vis.map(r => {
       let icon = r.type === "income" ? "🟢" : (r.type === "budget" ? "🔵 預算" : "🔴");
-      return `<div class="record"><div><strong>${r.note || (r.type === "budget" ? "本月預算" : "未命名")}</strong></div><div>${r.category}</div><div class="money">${icon} NT$${r.amount}</div><div class="small">${new Date(r.date).toLocaleString()}</div><div class="row"><button class="edit" onclick="editRecord(${r.id})">修改</button><button class="delete" onclick="deleteRecord(${r.id})">刪除</button></div></div>`;
+      let recBadge = r.isRecurring ? `<span class="badge">固定收支</span>` : "";
+      let payText = r.paymentMethod ? `｜${escapeHtml(r.paymentMethod)}` : "";
+      return `<div class="record"><div><strong>${escapeHtml(r.note || (r.type === "budget" ? "本月預算" : "未命名"))}</strong>${recBadge}</div><div>${escapeHtml(r.category)}${payText}</div><div class="money">${icon} NT$${r.amount}</div><div class="small">${new Date(r.date).toLocaleString()}</div><div class="row"><button class="edit" onclick="editRecord(${r.id})">修改</button><button class="delete" onclick="deleteRecord(${r.id})">刪除</button></div></div>`;
     }).join("") || "尚無資料";
 
     document.getElementById("recordHeader").innerText = `紀錄列表（共 ${list.length} 筆）`;
     const btn = document.getElementById("loadMoreBtn"), rem = list.length - vis.length;
     btn.style.display = rem > 0 ? "block" : "none"; if (rem > 0) btn.innerText = `顯示更多（還有 ${rem} 筆）`;
-    
+
     let budgetHtml = budgetTotal > 0 ? `<div class="stat">🔵 預算：NT$ ${budgetTotal}（剩餘 <strong>NT$ ${budgetTotal - expenseTotal}</strong>）</div>` : "";
     document.getElementById("stats").innerHTML = `<div class="stat">今日：NT$ ${today}</div><div class="stat">本週：NT$ ${week}</div><div class="stat"><strong>${sm === "ALL" ? "篩選總計" : sm + " 結餘"}：NT$ ${net}</strong></div>${budgetHtml}`;
-    document.getElementById("categoryStats").innerHTML = Object.keys(catMap).map(k => `<div>${k}：NT$ ${catMap[k]}</div>`).join("") || "尚無資料";
-  }
+    document.getElementById("categoryStats").innerHTML = Object.keys(catMap).map(k => `<div>${escapeHtml(k)}：NT$ ${catMap[k]}</div>`).join("") || "尚無資料";
+  };
 
   window.exportCSV = function() {
-    let csv = "\uFEFF類型,金額,分類,備註,日期\n" + data.map(r => `${r.type},${r.amount},${r.category},"${(r.note || "").replace(/"/g, '""')}",${r.date}`).join("\n");
+    let csv = "\uFEFF類型,金額,分類,繳納方式,備註,日期,固定收支\n" + data.map(r => `${r.type},${r.amount},${r.category},"${(r.paymentMethod || "").replace(/"/g, '""')}","${(r.note || "").replace(/"/g, '""')}",${r.date},${r.isRecurring ? "是" : "否"}`).join("\n");
     let a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" })); a.download = "expense-data.csv"; a.click();
-  }
+  };
+
+  // 每 30 秒檢查一次是否到達設定的確認時間
+  setInterval(evaluateRecurringTriggers, 30000);
 </script>
 </head>
 <body>
 <h1>💰 個人記帳（共用版）</h1>
 <div id="syncStatus" class="sync-status">🔄 連線同步中...</div>
+<div id="pendingBanner" class="pending-banner"></div>
 
 <div class="card">
 <h3 id="formTitle">新增紀錄</h3>
@@ -174,14 +443,47 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 </select>
 <input id="amount" type="number" placeholder="金額">
 <select id="category"><option>飲食</option><option>交通</option><option>娛樂</option><option>購物</option><option>居家</option><option>醫療</option><option>投資</option><option>保險</option><option>教育</option><option>稅金</option><option>其他</option></select>
+<select id="paymentMethod">
+  <option>現金</option><option>信用卡</option><option>轉帳</option><option>自動扣繳</option><option>電子支付</option>
+</select>
 <input id="note" placeholder="備註">
 <button class="primary" onclick="saveRecord()">儲存</button>
 </div>
 
 <div class="card">
+<h3>🔁 固定收支範本設定</h3>
+<label>項目名稱</label>
+<input id="tplName" placeholder="例如：水電費、手機月租、Netflix">
+<div class="row">
+  <div><label>預設金額</label><input id="tplAmount" type="number" placeholder="例如：499"></div>
+  <div><label>繳交日期（每月幾號）</label><input id="tplDueDay" type="number" min="1" max="31" value="15"></div>
+</div>
+<div class="row">
+  <div><label>繳納方式</label>
+    <select id="tplPaymentMethod">
+      <option>自動扣繳</option><option>信用卡</option><option>轉帳</option><option>現金</option><option>電子支付</option>
+    </select>
+  </div>
+  <div><label>提醒確認時間（台北時間）</label><input id="tplNotifyTime" type="time" value="09:00"></div>
+</div>
+<div class="row">
+  <div><label>類型</label>
+    <select id="tplType"><option value="expense">支出</option><option value="income">收入</option></select>
+  </div>
+  <div><label>分類</label>
+    <select id="tplCategory"><option>居家</option><option>飲食</option><option>交通</option><option>娛樂</option><option>購物</option><option>醫療</option><option>投資</option><option>保險</option><option>教育</option><option>稅金</option><option>其他</option></select>
+  </div>
+</div>
+<label>備註欄</label>
+<input id="tplNote" placeholder="例如：台電帳單、帳單編號">
+<button class="primary" onclick="saveRecurringTemplate()">新增固定收支範本</button>
+<div id="tplList"></div>
+</div>
+
+<div class="card">
 <h3>篩選與搜尋</h3>
 <select id="monthFilter" onchange="resetLimitAndRender()"></select>
-<input id="search" placeholder="輸入關鍵字（可搜備註或分類）" oninput="debouncedRender()">
+<input id="search" placeholder="輸入關鍵字（可搜備註、分類或繳納方式）" oninput="debouncedRender()">
 </div>
 
 <div class="card"><h3>統計</h3><div id="stats"></div></div>
@@ -194,5 +496,33 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 <button id="loadMoreBtn" class="load-more" style="display:none" onclick="loadMore()">顯示更多</button>
 </div>
 
+<!-- 固定收支確認彈窗 -->
+<div id="confirmModal" class="modal-backdrop">
+  <div class="modal">
+    <h3 style="margin-top:0">🔔 固定收支確認記帳</h3>
+    <div id="modalQueueInfo" class="small"></div>
+    <label>項目名稱</label>
+    <input id="confirmItemName">
+    <label>金額</label>
+    <input id="confirmAmount" type="number">
+    <label>繳納方式</label>
+    <select id="confirmPaymentMethod">
+      <option>自動扣繳</option><option>信用卡</option><option>轉帳</option><option>現金</option><option>電子支付</option>
+    </select>
+    <label>繳交日期</label>
+    <input id="confirmDueDate" type="date">
+    <div class="row">
+      <div><label>類型</label><select id="confirmType"><option value="expense">支出</option><option value="income">收入</option></select></div>
+      <div><label>分類</label><select id="confirmCategory"><option>居家</option><option>飲食</option><option>交通</option><option>娛樂</option><option>購物</option><option>醫療</option><option>投資</option><option>保險</option><option>教育</option><option>稅金</option><option>其他</option></select></div>
+    </div>
+    <label>備註欄</label>
+    <textarea id="confirmNote" rows="2"></textarea>
+    <div class="row" style="margin-top:14px">
+      <button class="ok-btn" onclick="submitRecurringConfirm()">確認記帳</button>
+      <button class="secondary-btn" onclick="snoozeRecurringModal()">稍後提醒</button>
+      <button class="delete" onclick="skipRecurringThisMonth()">本月略過</button>
+    </div>
+  </div>
+</div>
 </body>
 </html>
