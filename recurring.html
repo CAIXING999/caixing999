@@ -367,9 +367,15 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     runScheduleCheck(false);
   }
 
+  // 防呆提醒：當月已處理過會先跳確認視窗，仍保留補記第二筆的彈性
   window.manualConfirmNow = function(id) {
     const tpl = templates.find(t => t.id === id);
     if (!tpl) return;
+    const now = getTaipeiNow();
+    if (tpl.lastProcessedMonth === now.yearMonth) {
+      const ok = confirm(`「${tpl.itemName}」在 ${now.yearMonth} 已經處理過了。\n確定要再次手動入帳嗎？（避免重複記帳）`);
+      if (!ok) return;
+    }
     snoozedIds.delete(String(id));
     confirmQueue = [tpl];
     openConfirmModal(tpl);
