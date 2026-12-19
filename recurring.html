@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>固定扣款管理（獨立介面）</title>
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30;--ok:#34c759;--warn:#ff9500}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e}}
+body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text)}
+h1{text-align:center;margin-bottom:6px}
+.sub{text-align:center;font-size:13px;opacity:.75;margin-bottom:14px}
+.card{background:var(--card);padding:15px;border-radius:12px;margin-bottom:15px}
+input,select,textarea{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #ccc;box-sizing:border-box;background:var(--card);color:var(--text);font-family:inherit}
+label{font-size:13px;opacity:.8;display:block;margin-top:6px}
+button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px}
+.primary{background:var(--primary);color:#fff;width:100%}
+.secondary-btn{background:var(--secondary);color:var(--text)}
+.ok-btn{background:var(--ok);color:#fff}
+.warn-btn{background:var(--warn);color:#fff}
+.delete{background:var(--danger);color:#fff}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+.row button,.row>div{flex:1;min-width:120px}
+.item{border-top:1px solid #ddd;padding:12px 0}
+@media (prefers-color-scheme:dark){.item{border-top:1px solid #333}}
+.money{font-size:19px;font-weight:bold}
+.small{font-size:12px;opacity:.75}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--secondary);margin-left:6px}
+.badge.auto{background:#d1f5dc;color:#0f5132}
+.badge.confirm{background:#fff3cd;color:#664d03}
+.log-box{font-size:13px;line-height:1.6;white-space:pre-line}
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:999}
+.modal-backdrop.show{display:flex}
+.modal{background:var(--card);color:var(--text);width:100%;max-width:460px;border-radius:16px;padding:18px;max-height:90vh;overflow:auto}
+</style>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+  import { getFirestore, collection, setDoc, doc, deleteDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyBKzdhel0LCAXv9qoGOdVMQ_K_KhBRpdzk",
+    authDomain: "personal-account-124.firebaseapp.com",
+    projectId: "personal-account-124",
+    storageBucket: "personal-account-124.firebasestorage.app",
+    messagingSenderId: "531857933748",
+    appId: "1:531857933748:web:e7d6afe199bf507f885ee1",
+    measurementId: "G-Z9MVZ43E4J"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  let templates = [];
+  let confirmQueue = [];
+  let currentModalTpl = null;
+  let snoozedIds = new Set();
+  let isProcessingAuto = false;
+
+  function getTaipeiNow() {
+    const now = new Date();
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Taipei",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hour12: false
+      }).formatToParts(now).map(p => [p.type, p.value])
+    );
+    const year = parseInt(parts.year, 10);
+    const month = parseInt(parts.month, 10);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    return {
+      yearMonth: `${parts.year}-${parts.month}`,
+      day: parseInt(parts.day, 10),
+      timeStr: `${parts.hour}:${parts.minute}`,
+      daysInMonth
+    };
+  }
+
+  function escapeHtml(str) {
+    return String(str || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  function appendLog(msg) {
+    const now = getTaipeiNow();
+    const el = document.getElementById("runLog");
+    const line = `[${now.yearMonth}-${String(now.day).padStart(2,"0")} ${now.timeStr}] ${msg}`;
+    el.textContent = el.textContent === "尚無執行紀錄。" ? line : `${line}\n${el.textContent}`;
+  }
+
+  onSnapshot(collection(db, "recurring_templates"), (snapshot) => {
+    templates = [];
+    snapshot.forEach(d => templates.push(d.data()));
+    templates.sort((a, b) => (a.dueDay || 1) - (b.dueDay || 1));
+    renderList();
+    runScheduleCheck();
+  }, (err) => {
+    console.error(err);
+    document.getElementById("statusText").innerText = "🔴 連線失敗（請檢查 Firestore recurring_templates 規則）";
+  });
+
+  window.addTemplate = async function() {
+    const itemName = document.getElementById("tplName").value.trim();
+    const amount = parseFloat(document.getElementById("tplAmount").value);
+    const paymentMethod = document.getElementById("tplPayment").value;
+    const dueDay = parseInt(document.getElementById("tplDueDay").value, 10);
+    const notifyTime = document.getElementById("tplNotifyTime").value || "09:00";
+    const mode = document.getElementById("tplMode").value; // "confirm" | "auto"
+    const category = document.getElementById("tplCategory").value;
+    const type = document.getElementById("tplType").value;
+    const note = document.getElementById("tplNote").value.trim();
+
+    if (!itemName) return alert("請輸入項目名稱");
+    if (!amount || amount <= 0) return alert("請輸入有效金額");
+    if (!dueDay || dueDay < 1 || dueDay > 31) return alert("繳交日期請輸入 1 到 31");
+
+    const id = Date.now();
+    const tpl = {
+      id,
+      itemName,
+      amount,
+      paymentMethod,
+      dueDay,
+      notifyTime,
+      mode,
+      category,
+      type,
+      note,
+      isActive: true,
+      lastProcessedMonth: ""
+    };
+
+    try {
+      await setDoc(doc(db, "recurring_templates", String(id)), tpl);
+      document.getElementById("tplName").value = "";
+      document.getElementById("tplAmount").value = "";
+      document.getElementById("tplNote").value = "";
+      appendLog(`新增固定項目：${itemName}（${mode === "auto" ? "自動入帳" : "需確認"}）`);
+    } catch (e) {
+      alert("新增失敗：" + e.message);
+    }
+  };
+
+  window.toggleActive = async function(id, nextState) {
+    try {
+      await updateDoc(doc(db, "recurring_templates", String(id)), { isActive: nextState });
+    } catch (e) {
+      alert("更新狀態失敗：" + e.message);
+    }
+  };
+
+  window.deleteTemplate = async function(id) {
+    if (!confirm("確定刪除此固定扣款項目？")) return;
+    try {
+      await deleteDoc(doc(db, "recurring_templates", String(id)));
+      appendLog(`已刪除項目 ID: ${id}`);
+    } catch (e) {
+      alert("刪除失敗：" + e.message);
+    }
+  };
+
+  async function writeExpenseFromTemplate(tpl, overrides = {}) {
+    const now = getTaipeiNow();
+    const clampedDay = String(Math.min(Number(tpl.dueDay || 1), now.daysInMonth)).padStart(2, "0");
+    const dueDate = overrides.dueDate || `${now.yearMonth}-${clampedDay}`;
+    const itemName = overrides.itemName ?? tpl.itemName;
+    const amount = Number(overrides.amount ?? tpl.amount);
+    const paymentMethod = overrides.paymentMethod ?? tpl.paymentMethod ?? "自動扣繳";
+    const category = overrides.category ?? tpl.category ?? "居家";
+    const type = overrides.type ?? tpl.type ?? "expense";
+    const noteText = (overrides.note ?? tpl.note ?? "").trim();
+    const mergedNote = noteText ? `${itemName}｜${noteText}` : itemName;
+
+    const recordId = Date.now() + Math.floor(Math.random() * 1000);
+    const isoDate = new Date(`${dueDate}T12:00:00+08:00`).toISOString();
+
+    await setDoc(doc(db, "expenses", String(recordId)), {
+      id: recordId,
+      type,
+      amount,
+      category,
+      paymentMethod,
+      note: mergedNote,
+      date: isoDate,
+      isRecurring: true,
+      recurringMode: tpl.mode || "confirm",
+      recurringTemplateId: tpl.id
+    });
+
+    await updateDoc(doc(db, "recurring_templates", String(tpl.id)), {
+      lastProcessedMonth: now.yearMonth
+    });
+  }
+
+  window.runScheduleCheck = async function(manual = false) {
+    if (isProcessingAuto) return;
+    isProcessingAuto = true;
+
+    try {
+      const now = getTaipeiNow();
+      document.getElementById("statusText").innerText = `🟢 已連線｜台北時間 ${now.yearMonth}-${String(now.day).padStart(2,"0")} ${now.timeStr}`;
+
+      const dueTemplates = templates.filter(tpl => {
+        if (tpl.isActive === false) return false;
+        if (tpl.lastProcessedMonth === now.yearMonth) return false;
+        const effectiveDay = Math.min(Number(tpl.dueDay || 1), now.daysInMonth);
+        if (now.day > effectiveDay) return true;
+        if (now.day === effectiveDay && now.timeStr >= (tpl.notifyTime || "00:00")) return true;
+        return false;
+      });
+
+      const autoList = dueTemplates.filter(t => t.mode === "auto");
+      for (const tpl of autoList) {
+        await writeExpenseFromTemplate(tpl);
+        appendLog(`自動入帳完成：${tpl.itemName}（NT$${tpl.amount}，${tpl.paymentMethod}）`);
+      }
+
+      const confirmList = dueTemplates.filter(t => t.mode !== "auto" && !snoozedIds.has(String(t.id)));
+      confirmQueue = confirmList;
+      if (!currentModalTpl && confirmQueue.length > 0) {
+        openConfirmModal(confirmQueue[0]);
+      }
+
+      if (manual && autoList.length === 0 && confirmList.length === 0) {
+        appendLog("手動檢查完成：目前沒有待處理的固定扣款。");
+      }
+    } catch (e) {
+      console.error(e);
+      appendLog(`檢查發生錯誤：${e.message}`);
+    } finally {
+      isProcessingAuto = false;
+    }
+  };
+
+  function openConfirmModal(tpl) {
+    const now = getTaipeiNow();
+    const clampedDay = String(Math.min(Number(tpl.dueDay || 1), now.daysInMonth)).padStart(2, "0");
+    currentModalTpl = tpl;
+    document.getElementById("modalQueue").innerText = `待確認項目（剩餘 ${confirmQueue.length} 筆）`;
+    document.getElementById("mName").value = tpl.itemName || "";
+    document.getElementById("mAmount").value = tpl.amount ?? "";
+    document.getElementById("mPayment").value = tpl.paymentMethod || "自動扣繳";
+    document.getElementById("mDate").value = `${now.yearMonth}-${clampedDay}`;
+    document.getElementById("mType").value = tpl.type || "expense";
+    document.getElementById("mCategory").value = tpl.category || "居家";
+    document.getElementById("mNote").value = tpl.note || "";
+    document.getElementById("confirmModal").classList.add("show");
+  }
+
+  window.submitConfirm = async function() {
+    if (!currentModalTpl) return;
+    const itemName = document.getElementById("mName").value.trim();
+    const amount = parseFloat(document.getElementById("mAmount").value);
+    const paymentMethod = document.getElementById("mPayment").value;
+    const dueDate = document.getElementById("mDate").value;
+    const type = document.getElementById("mType").value;
+    const category = document.getElementById("mCategory").value;
+    const note = document.getElementById("mNote").value.trim();
+
+    if (!itemName || !amount || amount <= 0 || !dueDate) return alert("請完整填寫名稱、金額與日期");
+
+    try {
+      await writeExpenseFromTemplate(currentModalTpl, { itemName, amount, paymentMethod, dueDate, type, category, note });
+      appendLog(`確認入帳完成：${itemName}（NT$${amount}，${paymentMethod}）`);
+      closeModal();
+    } catch (e) {
+      alert("入帳失敗：" + e.message);
+    }
+  };
+
+  window.snoozeModal = function() {
+    if (!currentModalTpl) return;
+    snoozedIds.add(String(currentModalTpl.id));
+    closeModal();
+  };
+
+  window.skipMonthModal = async function() {
+    if (!currentModalTpl) return;
+    if (!confirm(`確定略過本月「${currentModalTpl.itemName}」？`)) return;
+    const now = getTaipeiNow();
+    try {
+      await updateDoc(doc(db, "recurring_templates", String(currentModalTpl.id)), {
+        lastProcessedMonth: now.yearMonth
+      });
+      appendLog(`本月略過：${currentModalTpl.itemName}`);
+      closeModal();
+    } catch (e) {
+      alert("略過失敗：" + e.message);
+    }
+  };
+
+  function closeModal() {
+    document.getElementById("confirmModal").classList.remove("show");
+    currentModalTpl = null;
+    runScheduleCheck(false);
+  }
+
+  window.manualConfirmNow = function(id) {
+    const tpl = templates.find(t => t.id === id);
+    if (!tpl) return;
+    snoozedIds.delete(String(id));
+    confirmQueue = [tpl];
+    openConfirmModal(tpl);
+  };
+
+  function renderList() {
+    const ym = getTaipeiNow().yearMonth;
+    const el = document.getElementById("tplList");
+    if (!templates.length) {
+      el.innerHTML = `<div class="small">尚未新增固定扣款項目。</div>`;
+      return;
+    }
+    el.innerHTML = templates.map(t => {
+      const isAuto = t.mode === "auto";
+      const done = t.lastProcessedMonth === ym;
+      return `<div class="item">
+        <div>
+          <strong>${escapeHtml(t.itemName)}</strong>
+          <span class="badge ${isAuto ? "auto" : "confirm"}">${isAuto ? "自動入帳" : "需確認警示"}</span>
+          <span class="badge">${t.isActive !== false ? "啟用" : "停用"}</span>
+          <span class="badge">${done ? "本月已處理" : "本月待處理"}</span>
+        </div>
+        <div class="money">NT$ ${t.amount} <span class="small">／每月 ${t.dueDay} 號 ${t.notifyTime || "09:00"}</span></div>
+        <div class="small">繳納方式：${escapeHtml(t.paymentMethod)}｜分類：${escapeHtml(t.category)}${t.note ? `｜備註：${escapeHtml(t.note)}` : ""}</div>
+        <div class="row">
+          <button class="ok-btn" onclick="manualConfirmNow(${t.id})">手動確認入帳</button>
+          <button class="secondary-btn" onclick="toggleActive(${t.id}, ${t.isActive === false})">${t.isActive === false ? "啟用" : "停用"}</button>
+          <button class="delete" onclick="deleteTemplate(${t.id})">刪除</button>
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  setInterval(() => runScheduleCheck(false), 30000);
+</script>
+</head>
+<body>
+<div class="row" style="max-width:460px;margin:0 auto 12px">
+  <a href="./index.html" style="text-decoration:none;flex:1">
+    <button type="button" class="secondary-btn" style="width:100%">← 回共用記帳本</button>
+  </a>
+</div>
+<h1>🔁 固定扣款管理</h1>
+<div id="statusText" class="sub">🔄 連線中...</div>
+
+<div class="card">
+  <h3 style="margin-top:0">新增固定扣款項目</h3>
+  <label>項目名稱</label>
+  <input id="tplName" placeholder="例如：房租、中華電信、Netflix">
+
+  <label>扣款模式</label>
+  <select id="tplMode">
+    <option value="confirm">需確認警示（時間到跳出視窗，確認後才記帳）</option>
+    <option value="auto">自動入帳（到期直接寫入個人記帳本，不需確認）</option>
+  </select>
+
+  <div class="row">
+    <div><label>金額</label><input id="tplAmount" type="number" placeholder="例如：979"></div>
+    <div><label>繳交日期（每月幾號）</label><input id="tplDueDay" type="number" min="1" max="31" value="15"></div>
+  </div>
+
+  <div class="row">
+    <div><label>繳納方式</label>
+      <select id="tplPayment">
+        <option>自動扣繳</option><option>轉帳</option><option>信用卡</option><option>現金</option><option>電子支付</option>
+      </select>
+    </div>
+    <div><label>提醒/執行時間（台北）</label><input id="tplNotifyTime" type="time" value="09:00"></div>
+  </div>
+
+  <div class="row">
+    <div><label>類型</label>
+      <select id="tplType"><option value="expense">支出</option><option value="income">收入</option></select>
+    </div>
+    <div><label>分類</label>
+      <select id="tplCategory"><option>居家</option><option>交通</option><option>飲食</option><option>娛樂</option><option>購物</option><option>醫療</option><option>投資</option><option>保險</option><option>教育</option><option>稅金</option><option>其他</option></select>
+    </div>
+  </div>
+
+  <label>備註欄</label>
+  <input id="tplNote" placeholder="例如：固定扣款帳號、帳單說明">
+  <button class="primary" onclick="addTemplate()">新增固定項目</button>
+</div>
+
+<div class="card">
+  <div class="row" style="align-items:center;margin-top:0">
+    <h3 style="margin:0">已建立的固定項目</h3>
+    <button class="warn-btn" style="flex:0 0 auto" onclick="runScheduleCheck(true)">立即檢查到期項目</button>
+  </div>
+  <div id="tplList" style="margin-top:10px"></div>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">執行紀錄</h3>
+  <div id="runLog" class="log-box small">尚無執行紀錄。</div>
+</div>
+
+<div id="confirmModal" class="modal-backdrop">
+  <div class="modal">
+    <h3 style="margin-top:0">🔔 固定扣款確認警示</h3>
+    <div id="modalQueue" class="small"></div>
+    <label>項目名稱</label><input id="mName">
+    <label>金額</label><input id="mAmount" type="number">
+    <label>繳納方式</label>
+    <select id="mPayment"><option>自動扣繳</option><option>轉帳</option><option>信用卡</option><option>現金</option><option>電子支付</option></select>
+    <label>繳交日期</label><input id="mDate" type="date">
+    <div class="row">
+      <div><label>類型</label><select id="mType"><option value="expense">支出</option><option value="income">收入</option></select></div>
+      <div><label>分類</label><select id="mCategory"><option>居家</option><option>交通</option><option>飲食</option><option>娛樂</option><option>購物</option><option>醫療</option><option>投資</option><option>保險</option><option>教育</option><option>稅金</option><option>其他</option></select></div>
+    </div>
+    <label>備註欄</label><textarea id="mNote" rows="2"></textarea>
+    <div class="row" style="margin-top:14px">
+      <button class="ok-btn" onclick="submitConfirm()">確認並寫入記帳本</button>
+      <button class="secondary-btn" onclick="snoozeModal()">稍後提醒</button>
+      <button class="delete" onclick="skipMonthModal()">本月略過</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>
