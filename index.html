@@ -22,11 +22,14 @@ h1{text-align:center}
 input,select{width:100%;padding:12px;margin:8px 0;border-radius:8px;border:1px solid #ccc;box-sizing:border-box;background:var(--card);color:var(--text)}
 button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px}
 .primary{background:var(--primary);color:#fff;width:100%}
+.sort-btn{background:var(--secondary);color:var(--text);padding:8px 12px;font-size:13px;font-weight:600;white-space:nowrap}
 .load-more{background:var(--secondary);color:var(--text);width:100%;margin-top:12px;font-weight:bold}
 .edit{background:#ff9500;color:#fff}
 .delete{background:var(--danger);color:#fff}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
 .row button{flex:1}
+.list-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.list-header h3{margin:0}
 .record{border-top:1px solid #ddd;padding:10px 0}
 @media (prefers-color-scheme:dark){.record{border-top:1px solid #333}}
 .money{font-size:20px;font-weight:bold}
@@ -52,7 +55,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
 
-  let editId = null, data = [], displayLimit = 20, searchTimer = null;
+  let editId = null, data = [], displayLimit = 20, searchTimer = null, sortOrder = "desc";
   const PAGE_SIZE = 20;
   const getYearMonth = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
   const currentMonthStr = getYearMonth(new Date());
@@ -124,6 +127,12 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     }
   }
 
+  window.toggleSortByDate = function() {
+    sortOrder = sortOrder === "desc" ? "asc" : "desc";
+    displayLimit = PAGE_SIZE;
+    render();
+  }
+
   window.debouncedRender = function() { clearTimeout(searchTimer); searchTimer = setTimeout(() => { displayLimit = PAGE_SIZE; render(); }, 250); }
   window.resetLimitAndRender = function() { displayLimit = PAGE_SIZE; render(); }
   window.loadMore = function() { displayLimit += PAGE_SIZE; render(); }
@@ -148,13 +157,21 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       catMap[r.category] = (catMap[r.category] || 0) + r.amount;
     });
 
-    let vis = list.slice().reverse().slice(0, displayLimit);
+    const sortedList = list.slice().sort((a, b) => {
+      const ta = new Date(a.date || 0).getTime() || 0;
+      const tb = new Date(b.date || 0).getTime() || 0;
+      if (ta !== tb) return sortOrder === "desc" ? tb - ta : ta - tb;
+      return sortOrder === "desc" ? (b.id - a.id) : (a.id - b.id);
+    });
+
+    let vis = sortedList.slice(0, displayLimit);
     document.getElementById("records").innerHTML = vis.map(r => {
       let icon = r.type === "income" ? "🟢" : (r.type === "budget" ? "🔵 預算" : "🔴");
       return `<div class="record"><div><strong>${r.note || (r.type === "budget" ? "本月預算" : "未命名")}</strong></div><div>${r.category}</div><div class="money">${icon} NT$${r.amount}</div><div class="small">${new Date(r.date).toLocaleString()}</div><div class="row"><button class="edit" onclick="editRecord(${r.id})">修改</button><button class="delete" onclick="deleteRecord(${r.id})">刪除</button></div></div>`;
     }).join("") || "尚無資料";
 
     document.getElementById("recordHeader").innerText = `紀錄列表（共 ${list.length} 筆）`;
+    document.getElementById("sortBtn").innerText = sortOrder === "desc" ? "排序：最新在上 ↓" : "排序：最舊在上 ↑";
     const btn = document.getElementById("loadMoreBtn"), rem = list.length - vis.length;
     btn.style.display = rem > 0 ? "block" : "none"; if (rem > 0) btn.innerText = `顯示更多（還有 ${rem} 筆）`;
 
@@ -203,7 +220,10 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 <div class="card"><button class="primary" onclick="exportCSV()">匯出CSV</button></div>
 
 <div class="card">
-<h3 id="recordHeader">紀錄列表</h3>
+<div class="list-header">
+  <h3 id="recordHeader">紀錄列表</h3>
+  <button id="sortBtn" type="button" class="sort-btn" onclick="toggleSortByDate()">排序：最新在上 ↓</button>
+</div>
 <div id="records"></div>
 <button id="loadMoreBtn" class="load-more" style="display:none" onclick="loadMore()">顯示更多</button>
 </div>
