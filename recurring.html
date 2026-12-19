@@ -12,7 +12,9 @@ h1{text-align:center;margin-bottom:6px}
 .sub{text-align:center;font-size:13px;opacity:.75;margin-bottom:14px}
 .card{background:var(--card);padding:15px;border-radius:12px;margin-bottom:15px}
 input,select,textarea{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #ccc;box-sizing:border-box;background:var(--card);color:var(--text);font-family:inherit}
+input[type="checkbox"]{width:auto;margin:0 8px 0 0;transform:scale(1.15)}
 label{font-size:13px;opacity:.8;display:block;margin-top:6px}
+.check-row{display:flex;align-items:center;margin-top:10px;font-size:14px;cursor:pointer}
 button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px}
 .primary{background:var(--primary);color:#fff;width:100%}
 .secondary-btn{background:var(--secondary);color:var(--text)}
@@ -20,7 +22,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 .warn-btn{background:var(--warn);color:#fff}
 .delete{background:var(--danger);color:#fff}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
-.row button,.row>div{flex:1;min-width:120px}
+.row button,.row>div{flex:1;min-width:110px}
 .item{border-top:1px solid #ddd;padding:12px;border-radius:10px;margin-top:8px;background:transparent}
 @media (prefers-color-scheme:dark){.item{border-top:1px solid #333}}
 .item.done-month{background:var(--done-bg);opacity:.85}
@@ -57,6 +59,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   let confirmQueue = [];
   let currentModalTpl = null;
   let actionTargetTpl = null;
+  let editingTpl = null;
   let snoozedIds = new Set();
   let isProcessingAuto = false;
 
@@ -123,9 +126,9 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     el.textContent = el.textContent === "尚無執行紀錄。" ? line : `${line}\n${el.textContent}`;
   }
 
-  window.toggleStartMonthHint = function() {
-    const cycle = document.getElementById("tplCycle").value;
-    const box = document.getElementById("startMonthBox");
+  window.toggleStartMonthHint = function(prefix = "tpl") {
+    const cycle = document.getElementById(`${prefix}Cycle`).value;
+    const box = document.getElementById(prefix === "tpl" ? "startMonthBox" : "editStartMonthBox");
     box.style.display = (cycle === "quarterly" || cycle === "semiannual" || cycle === "annual") ? "block" : "none";
   };
 
@@ -183,6 +186,80 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       appendLog(`新增固定項目：${itemName}（${CYCLE_LABELS[cycle]}／${mode === "auto" ? "自動入帳" : "需確認"}）`);
     } catch (e) {
       alert("新增失敗：" + e.message);
+    }
+  };
+
+  // 開啟編輯固定項目彈窗
+  window.openEditModal = function(id) {
+    const tpl = templates.find(t => t.id === id);
+    if (!tpl) return;
+    editingTpl = tpl;
+
+    document.getElementById("editName").value = tpl.itemName || "";
+    document.getElementById("editMode").value = tpl.mode || "confirm";
+    document.getElementById("editCycle").value = tpl.cycle || "monthly";
+    document.getElementById("editStartMonth").value = String(tpl.startMonth || 1);
+    document.getElementById("editAmount").value = tpl.amount ?? 0;
+    document.getElementById("editDueDay").value = tpl.dueDay || 15;
+    document.getElementById("editPayment").value = tpl.paymentMethod || "自動扣繳";
+    document.getElementById("editNotifyTime").value = tpl.notifyTime || "09:00";
+    document.getElementById("editType").value = tpl.type || "expense";
+    document.getElementById("editCategory").value = tpl.category || "居家";
+    document.getElementById("editNote").value = tpl.note || "";
+    document.getElementById("editResetMonth").checked = false;
+
+    toggleStartMonthHint("edit");
+    document.getElementById("editModal").classList.add("show");
+  };
+
+  window.closeEditModal = function() {
+    document.getElementById("editModal").classList.remove("show");
+    editingTpl = null;
+  };
+
+  window.saveEditTemplate = async function() {
+    if (!editingTpl) return;
+    const itemName = document.getElementById("editName").value.trim();
+    const mode = document.getElementById("editMode").value;
+    const cycle = document.getElementById("editCycle").value;
+    const startMonth = parseInt(document.getElementById("editStartMonth").value, 10) || 1;
+    const amount = parseFloat(document.getElementById("editAmount").value);
+    const dueDay = parseInt(document.getElementById("editDueDay").value, 10);
+    const paymentMethod = document.getElementById("editPayment").value;
+    const notifyTime = document.getElementById("editNotifyTime").value || "09:00";
+    const type = document.getElementById("editType").value;
+    const category = document.getElementById("editCategory").value;
+    const note = document.getElementById("editNote").value.trim();
+    const resetMonth = document.getElementById("editResetMonth").checked;
+
+    if (!itemName) return alert("請輸入項目名稱");
+    if (isNaN(amount) || amount < 0) return alert("請輸入有效金額");
+    if (!dueDay || dueDay < 1 || dueDay > 31) return alert("繳交日期請輸入 1 到 31");
+
+    const patch = {
+      itemName,
+      mode,
+      cycle,
+      startMonth,
+      amount,
+      dueDay,
+      paymentMethod,
+      notifyTime,
+      type,
+      category,
+      note
+    };
+    if (resetMonth) {
+      patch.lastProcessedMonth = "";
+      snoozedIds.delete(String(editingTpl.id));
+    }
+
+    try {
+      await updateDoc(doc(db, "recurring_templates", String(editingTpl.id)), patch);
+      appendLog(`已修改固定項目：${itemName}${resetMonth ? "（已重設本月狀態）" : ""}`);
+      closeEditModal();
+    } catch (e) {
+      alert("修改失敗：" + e.message);
     }
   };
 
@@ -411,6 +488,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
         <div class="small">繳納方式：${escapeHtml(t.paymentMethod)}｜分類：${escapeHtml(t.category)}${t.note ? `｜備註：${escapeHtml(t.note)}` : ""}</div>
         <div class="row">
           <button class="ok-btn" onclick="manualConfirmNow(${t.id})">手動確認入帳</button>
+          <button class="warn-btn" onclick="openEditModal(${t.id})">編輯</button>
           <button class="secondary-btn" onclick="openActionModal(${t.id})">停用 / 刪除</button>
         </div>
       </div>`;
@@ -442,7 +520,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 
   <div class="row">
     <div><label>繳交月份週期</label>
-      <select id="tplCycle" onchange="toggleStartMonthHint()">
+      <select id="tplCycle" onchange="toggleStartMonthHint('tpl')">
         <option value="monthly">月繳</option>
         <option value="even">偶數月繳（2,4,6,8,10,12月）</option>
         <option value="odd">奇數月繳（1,3,5,7,9,11月）</option>
@@ -500,6 +578,78 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 <div class="card">
   <h3 style="margin-top:0">執行紀錄</h3>
   <div id="runLog" class="log-box small">尚無執行紀錄。</div>
+</div>
+
+<!-- 編輯固定項目彈窗 -->
+<div id="editModal" class="modal-backdrop">
+  <div class="modal">
+    <h3 style="margin-top:0">✏️ 編輯固定項目</h3>
+    <label>項目名稱</label>
+    <input id="editName">
+
+    <label>扣款模式</label>
+    <select id="editMode">
+      <option value="confirm">需確認警示（時間到跳出視窗，可修改金額後再記帳）</option>
+      <option value="auto">自動入帳（到期直接寫入個人記帳本，不需確認）</option>
+    </select>
+
+    <div class="row">
+      <div><label>繳交月份週期</label>
+        <select id="editCycle" onchange="toggleStartMonthHint('edit')">
+          <option value="monthly">月繳</option>
+          <option value="even">偶數月繳（2,4,6,8,10,12月）</option>
+          <option value="odd">奇數月繳（1,3,5,7,9,11月）</option>
+          <option value="quarterly">季繳</option>
+          <option value="semiannual">半年繳</option>
+          <option value="annual">年繳</option>
+        </select>
+      </div>
+      <div id="editStartMonthBox" style="display:none"><label>起始月份（1~12）</label>
+        <select id="editStartMonth">
+          <option value="1">1月</option><option value="2">2月</option><option value="3">3月</option>
+          <option value="4">4月</option><option value="5">5月</option><option value="6">6月</option>
+          <option value="7">7月</option><option value="8">8月</option><option value="9">9月</option>
+          <option value="10">10月</option><option value="11">11月</option><option value="12">12月</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label>預估/參考金額</label><input id="editAmount" type="number" min="0"></div>
+      <div><label>繳交日期（每月幾號）</label><input id="editDueDay" type="number" min="1" max="31"></div>
+    </div>
+
+    <div class="row">
+      <div><label>繳納方式</label>
+        <select id="editPayment">
+          <option>自動扣繳</option><option>轉帳</option><option>信用卡</option><option>現金</option><option>電子支付</option>
+        </select>
+      </div>
+      <div><label>提醒/執行時間（台北）</label><input id="editNotifyTime" type="time"></div>
+    </div>
+
+    <div class="row">
+      <div><label>類型</label>
+        <select id="editType"><option value="expense">支出</option><option value="income">收入</option></select>
+      </div>
+      <div><label>分類</label>
+        <select id="editCategory"><option>居家</option><option>交通</option><option>飲食</option><option>娛樂</option><option>購物</option><option>醫療</option><option>投資</option><option>保險</option><option>教育</option><option>稅金</option><option>其他</option></select>
+      </div>
+    </div>
+
+    <label>備註欄</label>
+    <input id="editNote">
+
+    <label class="check-row">
+      <input id="editResetMonth" type="checkbox">
+      <span>同時重設「本月已處理」狀態（取消灰底，可重新檢查/提醒）</span>
+    </label>
+
+    <div class="row" style="margin-top:14px">
+      <button class="ok-btn" onclick="saveEditTemplate()">儲存修改</button>
+      <button class="secondary-btn" onclick="closeEditModal()">取消</button>
+    </div>
+  </div>
 </div>
 
 <div id="confirmModal" class="modal-backdrop">
