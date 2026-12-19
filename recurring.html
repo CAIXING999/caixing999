@@ -56,6 +56,15 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   let snoozedIds = new Set();
   let isProcessingAuto = false;
 
+  const CYCLE_LABELS = {
+    monthly: "月繳",
+    even: "偶數月繳",
+    odd: "奇數月繳",
+    quarterly: "季繳",
+    semiannual: "半年繳",
+    annual: "年繳"
+  };
+
   function getTaipeiNow() {
     const now = new Date();
     const parts = Object.fromEntries(
@@ -69,11 +78,34 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     const month = parseInt(parts.month, 10);
     const daysInMonth = new Date(year, month, 0).getDate();
     return {
+      year,
+      month,
       yearMonth: `${parts.year}-${parts.month}`,
       day: parseInt(parts.day, 10),
       timeStr: `${parts.hour}:${parts.minute}`,
       daysInMonth
     };
+  }
+
+  function isDueInMonth(tpl, month) {
+    const cycle = tpl.cycle || "monthly";
+    const startMonth = Number(tpl.startMonth || month);
+    switch (cycle) {
+      case "monthly":
+        return true;
+      case "even":
+        return month % 2 === 0;
+      case "odd":
+        return month % 2 === 1;
+      case "quarterly":
+        return ((month - startMonth) % 3 + 3) % 3 === 0;
+      case "semiannual":
+        return ((month - startMonth) % 6 + 6) % 6 === 0;
+      case "annual":
+        return month === startMonth;
+      default:
+        return true;
+    }
   }
 
   function escapeHtml(str) {
@@ -86,6 +118,12 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     const line = `[${now.yearMonth}-${String(now.day).padStart(2,"0")} ${now.timeStr}] ${msg}`;
     el.textContent = el.textContent === "尚無執行紀錄。" ? line : `${line}\n${el.textContent}`;
   }
+
+  window.toggleStartMonthHint = function() {
+    const cycle = document.getElementById("tplCycle").value;
+    const box = document.getElementById("startMonthBox");
+    box.style.display = (cycle === "quarterly" || cycle === "semiannual" || cycle === "annual") ? "block" : "none";
+  };
 
   onSnapshot(collection(db, "recurring_templates"), (snapshot) => {
     templates = [];
@@ -104,13 +142,15 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     const paymentMethod = document.getElementById("tplPayment").value;
     const dueDay = parseInt(document.getElementById("tplDueDay").value, 10);
     const notifyTime = document.getElementById("tplNotifyTime").value || "09:00";
-    const mode = document.getElementById("tplMode").value; // "confirm" | "auto"
+    const cycle = document.getElementById("tplCycle").value;
+    const startMonth = parseInt(document.getElementById("tplStartMonth").value, 10) || 1;
+    const mode = document.getElementById("tplMode").value;
     const category = document.getElementById("tplCategory").value;
     const type = document.getElementById("tplType").value;
     const note = document.getElementById("tplNote").value.trim();
 
     if (!itemName) return alert("請輸入項目名稱");
-    if (!amount || amount <= 0) return alert("請輸入有效金額");
+    if (isNaN(amount) || amount < 0) return alert("請輸入有效金額（金額不固定可先填預估或 0）");
     if (!dueDay || dueDay < 1 || dueDay > 31) return alert("繳交日期請輸入 1 到 31");
 
     const id = Date.now();
@@ -121,6 +161,8 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       paymentMethod,
       dueDay,
       notifyTime,
+      cycle,
+      startMonth,
       mode,
       category,
       type,
@@ -134,7 +176,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       document.getElementById("tplName").value = "";
       document.getElementById("tplAmount").value = "";
       document.getElementById("tplNote").value = "";
-      appendLog(`新增固定項目：${itemName}（${mode === "auto" ? "自動入帳" : "需確認"}）`);
+      appendLog(`新增固定項目：${itemName}（${CYCLE_LABELS[cycle]}／${mode === "auto" ? "自動入帳" : "需確認"}）`);
     } catch (e) {
       alert("新增失敗：" + e.message);
     }
@@ -182,6 +224,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
       note: mergedNote,
       date: isoDate,
       isRecurring: true,
+      recurringCycle: tpl.cycle || "monthly",
       recurringMode: tpl.mode || "confirm",
       recurringTemplateId: tpl.id
     });
@@ -201,6 +244,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 
       const dueTemplates = templates.filter(tpl => {
         if (tpl.isActive === false) return false;
+        if (!isDueInMonth(tpl, now.month)) return false;
         if (tpl.lastProcessedMonth === now.yearMonth) return false;
         const effectiveDay = Math.min(Number(tpl.dueDay || 1), now.daysInMonth);
         if (now.day > effectiveDay) return true;
@@ -235,7 +279,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     const now = getTaipeiNow();
     const clampedDay = String(Math.min(Number(tpl.dueDay || 1), now.daysInMonth)).padStart(2, "0");
     currentModalTpl = tpl;
-    document.getElementById("modalQueue").innerText = `待確認項目（剩餘 ${confirmQueue.length} 筆）`;
+    document.getElementById("modalQueue").innerText = `待確認項目（剩餘 ${confirmQueue.length} 筆）｜週期：${CYCLE_LABELS[tpl.cycle || "monthly"]}`;
     document.getElementById("mName").value = tpl.itemName || "";
     document.getElementById("mAmount").value = tpl.amount ?? "";
     document.getElementById("mPayment").value = tpl.paymentMethod || "自動扣繳";
@@ -256,7 +300,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     const category = document.getElementById("mCategory").value;
     const note = document.getElementById("mNote").value.trim();
 
-    if (!itemName || !amount || amount <= 0 || !dueDate) return alert("請完整填寫名稱、金額與日期");
+    if (!itemName || isNaN(amount) || amount <= 0 || !dueDate) return alert("請完整填寫名稱、實際金額與日期");
 
     try {
       await writeExpenseFromTemplate(currentModalTpl, { itemName, amount, paymentMethod, dueDate, type, category, note });
@@ -303,7 +347,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   };
 
   function renderList() {
-    const ym = getTaipeiNow().yearMonth;
+    const now = getTaipeiNow();
     const el = document.getElementById("tplList");
     if (!templates.length) {
       el.innerHTML = `<div class="small">尚未新增固定扣款項目。</div>`;
@@ -311,13 +355,20 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     }
     el.innerHTML = templates.map(t => {
       const isAuto = t.mode === "auto";
-      const done = t.lastProcessedMonth === ym;
+      const dueThisMonth = isDueInMonth(t, now.month);
+      const done = t.lastProcessedMonth === now.yearMonth;
+      const cycleText = CYCLE_LABELS[t.cycle || "monthly"];
+      const startText = (t.cycle === "quarterly" || t.cycle === "semiannual" || t.cycle === "annual")
+        ? `（起算 ${t.startMonth || 1} 月）` : "";
+      const statusText = !dueThisMonth ? "非本月繳交" : (done ? "本月已處理" : "本月待處理");
+
       return `<div class="item">
         <div>
           <strong>${escapeHtml(t.itemName)}</strong>
           <span class="badge ${isAuto ? "auto" : "confirm"}">${isAuto ? "自動入帳" : "需確認警示"}</span>
+          <span class="badge">${cycleText}${startText}</span>
           <span class="badge">${t.isActive !== false ? "啟用" : "停用"}</span>
-          <span class="badge">${done ? "本月已處理" : "本月待處理"}</span>
+          <span class="badge">${statusText}</span>
         </div>
         <div class="money">NT$ ${t.amount} <span class="small">／每月 ${t.dueDay} 號 ${t.notifyTime || "09:00"}</span></div>
         <div class="small">繳納方式：${escapeHtml(t.paymentMethod)}｜分類：${escapeHtml(t.category)}${t.note ? `｜備註：${escapeHtml(t.note)}` : ""}</div>
@@ -345,16 +396,37 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 <div class="card">
   <h3 style="margin-top:0">新增固定扣款項目</h3>
   <label>項目名稱</label>
-  <input id="tplName" placeholder="例如：房租、中華電信、Netflix">
+  <input id="tplName" placeholder="例如：電費、水費、房屋稅、Netflix">
 
   <label>扣款模式</label>
   <select id="tplMode">
-    <option value="confirm">需確認警示（時間到跳出視窗，確認後才記帳）</option>
+    <option value="confirm">需確認警示（時間到跳出視窗，可修改金額後再記帳）</option>
     <option value="auto">自動入帳（到期直接寫入個人記帳本，不需確認）</option>
   </select>
 
   <div class="row">
-    <div><label>金額</label><input id="tplAmount" type="number" placeholder="例如：979"></div>
+    <div><label>繳交月份週期</label>
+      <select id="tplCycle" onchange="toggleStartMonthHint()">
+        <option value="monthly">月繳</option>
+        <option value="even">偶數月繳（2,4,6,8,10,12月）</option>
+        <option value="odd">奇數月繳（1,3,5,7,9,11月）</option>
+        <option value="quarterly">季繳</option>
+        <option value="semiannual">半年繳</option>
+        <option value="annual">年繳</option>
+      </select>
+    </div>
+    <div id="startMonthBox" style="display:none"><label>起始月份（1~12）</label>
+      <select id="tplStartMonth">
+        <option value="1">1月</option><option value="2">2月</option><option value="3">3月</option>
+        <option value="4">4月</option><option value="5">5月</option><option value="6">6月</option>
+        <option value="7">7月</option><option value="8">8月</option><option value="9">9月</option>
+        <option value="10">10月</option><option value="11">11月</option><option value="12">12月</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="row">
+    <div><label>預估/參考金額</label><input id="tplAmount" type="number" min="0" placeholder="例如：979（可填0）"></div>
     <div><label>繳交日期（每月幾號）</label><input id="tplDueDay" type="number" min="1" max="31" value="15"></div>
   </div>
 
@@ -377,7 +449,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   </div>
 
   <label>備註欄</label>
-  <input id="tplNote" placeholder="例如：固定扣款帳號、帳單說明">
+  <input id="tplNote" placeholder="例如：台電帳單、固定扣款帳號">
   <button class="primary" onclick="addTemplate()">新增固定項目</button>
 </div>
 
@@ -399,7 +471,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     <h3 style="margin-top:0">🔔 固定扣款確認警示</h3>
     <div id="modalQueue" class="small"></div>
     <label>項目名稱</label><input id="mName">
-    <label>金額</label><input id="mAmount" type="number">
+    <label>實際金額（可修改）</label><input id="mAmount" type="number" min="0">
     <label>繳納方式</label>
     <select id="mPayment"><option>自動扣繳</option><option>轉帳</option><option>信用卡</option><option>現金</option><option>電子支付</option></select>
     <label>繳交日期</label><input id="mDate" type="date">
