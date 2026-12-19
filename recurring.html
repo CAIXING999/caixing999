@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>固定扣款管理（獨立介面）</title>
 <style>
-:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30;--ok:#34c759;--warn:#ff9500;--done-bg:#e9e9ee}
-@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e;--done-bg:#2a2a2e}}
+:root{--bg:#f5f5f7;--card:#fff;--text:#111;--primary:#007aff;--secondary:#e5e5ea;--danger:#ff3b30;--ok:#34c759;--warn:#ff9500;--done-bg:#e9e9ee;--disabled-bg:#fde8e8;--disabled-border:#e06c6c}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e;--done-bg:#2a2a2e;--disabled-bg:#3b1618;--disabled-border:#c94a4a}}
 body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text)}
 h1{text-align:center;margin-bottom:6px}
 .sub{text-align:center;font-size:13px;opacity:.75;margin-bottom:14px}
@@ -24,11 +24,13 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 .item{border-top:1px solid #ddd;padding:12px;border-radius:10px;margin-top:8px;background:transparent}
 @media (prefers-color-scheme:dark){.item{border-top:1px solid #333}}
 .item.done-month{background:var(--done-bg);opacity:.85}
+.item.is-disabled{background:var(--disabled-bg);border:1px solid var(--disabled-border);opacity:.95}
 .money{font-size:19px;font-weight:bold}
 .small{font-size:12px;opacity:.75}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--secondary);margin-left:6px}
 .badge.auto{background:#d1f5dc;color:#0f5132}
 .badge.confirm{background:#fff3cd;color:#664d03}
+.badge.disabled{background:#f8d7da;color:#842029}
 .log-box{font-size:13px;line-height:1.6;white-space:pre-line}
 .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:999}
 .modal-backdrop.show{display:flex}
@@ -184,7 +186,6 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     }
   };
 
-  // 合併後的 停用/刪除 警示窗
   window.openActionModal = function(id) {
     const tpl = templates.find(t => t.id === id);
     if (!tpl) return;
@@ -367,7 +368,6 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     runScheduleCheck(false);
   }
 
-  // 防呆提醒：當月已處理過會先跳確認視窗，仍保留補記第二筆的彈性
   window.manualConfirmNow = function(id) {
     const tpl = templates.find(t => t.id === id);
     if (!tpl) return;
@@ -390,19 +390,21 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     }
     el.innerHTML = templates.map(t => {
       const isAuto = t.mode === "auto";
+      const isActive = t.isActive !== false;
       const dueThisMonth = isDueInMonth(t, now.month);
       const done = dueThisMonth && t.lastProcessedMonth === now.yearMonth;
       const cycleText = CYCLE_LABELS[t.cycle || "monthly"];
       const startText = (t.cycle === "quarterly" || t.cycle === "semiannual" || t.cycle === "annual")
         ? `（起算 ${t.startMonth || 1} 月）` : "";
       const statusText = !dueThisMonth ? "非本月繳交" : (done ? "本月已處理" : "本月待處理");
+      const cardClass = !isActive ? "is-disabled" : (done ? "done-month" : "");
 
-      return `<div class="item ${done ? "done-month" : ""}">
+      return `<div class="item ${cardClass}">
         <div>
           <strong>${escapeHtml(t.itemName)}</strong>
           <span class="badge ${isAuto ? "auto" : "confirm"}">${isAuto ? "自動入帳" : "需確認警示"}</span>
           <span class="badge">${cycleText}${startText}</span>
-          <span class="badge">${t.isActive !== false ? "啟用" : "停用"}</span>
+          <span class="badge ${isActive ? "" : "disabled"}">${isActive ? "啟用" : "停用"}</span>
           <span class="badge">${statusText}</span>
         </div>
         <div class="money">NT$ ${t.amount} <span class="small">／每月 ${t.dueDay} 號 ${t.notifyTime || "09:00"}</span></div>
@@ -500,7 +502,6 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   <div id="runLog" class="log-box small">尚無執行紀錄。</div>
 </div>
 
-<!-- 固定扣款確認警示彈窗 -->
 <div id="confirmModal" class="modal-backdrop">
   <div class="modal">
     <h3 style="margin-top:0">🔔 固定扣款確認警示</h3>
@@ -523,7 +524,6 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   </div>
 </div>
 
-<!-- 停用 / 刪除 確認警示窗 -->
 <div id="actionModal" class="modal-backdrop">
   <div class="modal">
     <h3 id="actionTitle" style="margin-top:0">操作確認</h3>
