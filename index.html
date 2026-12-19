@@ -9,6 +9,15 @@
 @media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--secondary:#2c2c2e}}
 body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text)}
 h1{text-align:center}
+.title-wrap{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
+.purse-link{
+  display:inline-flex;align-items:center;gap:6px;
+  padding:4px 10px;border-radius:999px;
+  background:var(--secondary);color:var(--text);
+  text-decoration:none;font-size:15px;font-weight:600;
+  border:1px solid rgba(128,128,128,.25)
+}
+.purse-link:active{transform:scale(.97)}
 .card{background:var(--card);padding:15px;border-radius:12px;margin-bottom:15px}
 input,select{width:100%;padding:12px;margin:8px 0;border-radius:8px;border:1px solid #ccc;box-sizing:border-box;background:var(--card);color:var(--text)}
 button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px}
@@ -30,7 +39,6 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
   import { getFirestore, collection, setDoc, doc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
-  // 使用你剛剛提供的專案設定
   const firebaseConfig = {
     apiKey: "AIzaSyBKzdhel0LCAXv9qoGOdVMQ_K_KhBRpdzk",
     authDomain: "personal-account-124.firebaseapp.com",
@@ -77,7 +85,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     if (!amount) return alert("請輸入金額");
     let originalDate = new Date().toISOString();
     if (editId) { const ex = data.find(x => x.id === editId); if (ex) originalDate = ex.date; }
-    
+
     let id = editId ?? Date.now();
     let item = {
       id,
@@ -123,7 +131,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
   window.render = function() {
     let kw = document.getElementById("search").value.toLowerCase().trim(), sm = document.getElementById("monthFilter").value || currentMonthStr;
     let today = 0, week = 0, net = 0, budgetTotal = 0, expenseTotal = 0, catMap = {}, now = new Date();
-    
+
     data.forEach(r => {
       if (r.type === "budget") return;
       let d = new Date(r.date), v = r.type === "expense" ? -r.amount : r.amount;
@@ -132,7 +140,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     });
 
     let list = data.filter(r => (sm === "ALL" || getYearMonth(new Date(r.date)) === sm) && (!kw || (r.note && r.note.toLowerCase().includes(kw)) || (r.category && r.category.toLowerCase().includes(kw))));
-    
+
     list.forEach(r => {
       if (r.type === "budget") { budgetTotal += r.amount; return; }
       if (r.type === "expense") expenseTotal += r.amount;
@@ -149,7 +157,7 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
     document.getElementById("recordHeader").innerText = `紀錄列表（共 ${list.length} 筆）`;
     const btn = document.getElementById("loadMoreBtn"), rem = list.length - vis.length;
     btn.style.display = rem > 0 ? "block" : "none"; if (rem > 0) btn.innerText = `顯示更多（還有 ${rem} 筆）`;
-    
+
     let budgetHtml = budgetTotal > 0 ? `<div class="stat">🔵 預算：NT$ ${budgetTotal}（剩餘 <strong>NT$ ${budgetTotal - expenseTotal}</strong>）</div>` : "";
     document.getElementById("stats").innerHTML = `<div class="stat">今日：NT$ ${today}</div><div class="stat">本週：NT$ ${week}</div><div class="stat"><strong>${sm === "ALL" ? "篩選總計" : sm + " 結餘"}：NT$ ${net}</strong></div>${budgetHtml}`;
     document.getElementById("categoryStats").innerHTML = Object.keys(catMap).map(k => `<div>${k}：NT$ ${catMap[k]}</div>`).join("") || "尚無資料";
@@ -162,7 +170,13 @@ button{border:none;padding:12px;border-radius:10px;cursor:pointer;font-size:15px
 </script>
 </head>
 <body>
-<h1>💰 個人記帳（共用版）</h1>
+<h1 class="title-wrap">
+  <a href="./recurring.html" class="purse-link" title="前往固定扣款管理" aria-label="前往 recurring">
+    <span>💰</span>
+    <span style="font-size:12px;opacity:.85">recurring</span>
+  </a>
+  <span>個人記帳（共用版）</span>
+</h1>
 <div id="syncStatus" class="sync-status">🔄 連線同步中...</div>
 
 <div class="card">
